@@ -1,7 +1,7 @@
 // ----------------------------------------------------------------------------
 // AstroHog Mosaic Pipeline
 // Copyright (c) 2026 Jose Maria Barbeito
-// Version 0.9.14
+// Version 0.9.16
 // ----------------------------------------------------------------------------
 
 #engine v8
@@ -24,7 +24,7 @@
 // End installed PixInsight library references.
 
 #feature-id    AstroHog > Mosaic Pipeline
-#feature-info  AstroHog 0.9.14 Public Beta 15 — mono and Bayer mosaic pipeline.
+#feature-info  AstroHog 0.9.16 Public Beta 17 — mono and Bayer mosaic pipeline.
 
 #include <pjsr/ButtonCodes.jsh>
 #include <pjsr/FrameStyle.jsh>
@@ -41,8 +41,8 @@
    "use strict";
 
    const SCRIPT_NAME = "AstroHog Mosaic Pipeline";
-   const SCRIPT_VERSION = "0.9.14";
-   const SCRIPT_RELEASE = "Public Beta 15";
+   const SCRIPT_VERSION = "0.9.16";
+   const SCRIPT_RELEASE = "Public Beta 17";
    // Increment only when an output-affecting processing change requires all
    // deterministic products to be rebuilt. Compatibility-only script fixes
    // can then resume an existing revision safely.
@@ -993,10 +993,10 @@
       }
    }
 
-   // Public Beta 15 operational support. Existing integration and projection recipes retained.
+   // Public Beta 17 operational support. Existing integration and projection recipes retained.
    let betaRun=null,betaCancelRequested=false,betaCheckpointBusy=false,betaLastCheckpointAt=0;
    let betaLastConsoleText='',betaWarnedLogWrite=false;
-   const BETA_BUILD_FINGERPRINT='ebc4b3f96cabd97d2228569414e711d199bb34b5810186928c8d3d560084d545';
+   const BETA_BUILD_FINGERPRINT='5b25dde5a52ecaf951da0b1462e9f843de14cf5bd2afc2ddc88b7ab9468fa3fb';
 
    function betaValue(fn) {try {const v=fn();return v===undefined||v===null||typeof v==='function'?'unavailable':v;}catch(e){return 'unavailable: '+String(e);}}
    function betaError(error) {return {message:String(error),name:betaValue(function(){return error.name;}),stack:betaValue(function(){return error.stack;}),line:betaValue(function(){return error.lineNumber;})};}
@@ -5535,12 +5535,13 @@
       this.developer_Control.sizer.add(this.previewMosaics_CheckBox);this.developer_Control.sizer.add(this.repairChunk_Button);
       this.troubleshooting_Control.sizer=new VerticalSizer;this.troubleshooting_Control.sizer.spacing=6;
       const auditType=new ComboBox(this.troubleshooting_Control);
-      ["Check / compare flats","Scan lights for obstructions","Check coverage holes","Export photometry samples","Summarize saved panel backgrounds"].forEach(t=>auditType.addItem(t));
+      ["Check / compare flats","Scan lights for obstructions","Check coverage holes","Export photometry samples","Summarize saved panel backgrounds","Review FITS folder / collect bad subs"].forEach(t=>auditType.addItem(t));
       auditType.currentItem=0;
       const auditStart=new PushButton(this.troubleshooting_Control);auditStart.text="Run diagnostic…";
       auditStart.toolTip="Use the loaded plan. Diagnostic reports go to logs/ without replacing the last processing log.";
       auditStart.onClick=function(){
          try{
+            if(auditType.currentItem===5){reviewSubs();return;}
             if(!self.currentManifest||!self.currentProjectDirectory)throw Error("Load or build a saved plan first.");
             const folder=logDirectory(self.currentProjectDirectory);
             if(auditType.currentItem===4){
@@ -10823,7 +10824,7 @@
       photometryDiagnosticExports=0;
       validateSavedProject(manifest);
       options = options || {};
-      const discardProjected = false; // Public Beta 15 cleanup is deferred until all final outputs pass verification.
+      const discardProjected = false; // Public Beta 17 cleanup is deferred until all final outputs pass verification.
       const generatePreviews = options.generatePreviews === true;
       const generateDiagnosticMaps = options.generateDiagnosticMaps === true;
       const panels = mosaicPanelList(manifest, projectDirectory);
@@ -12165,6 +12166,369 @@
       }
       return {width:w,height:h,candidateRuns:runs,points:points,selection:'Up to two separated short-run candidates per 4x4 region; not a complete hole census'};
    }
+function reviewSubs(){
+function quant(a,q){
+   if(!a.length)return null;
+   a.sort((x,y)=>x-y);
+   return a[Math.round((a.length-1)*q)];
+}
+function components(ids){
+   const left=ids.slice(),out=[];
+   while(left.length){
+      const comp=[left.pop()];
+      for(let t=0;t<comp.length;t++){
+         const i=comp[t];
+         for(let k=left.length-1;k>=0;k--){
+            const j=left[k];
+            if(Math.abs(i%7-j%7)+Math.abs(Math.floor(i/7)-Math.floor(j/7))===1)comp.push(left.splice(k,1)[0]);
+         }
+      }
+      out.push(comp);
+   }
+   return out.sort((a,b)=>b.length-a.length);
+}
+function judge(r,group){
+   const peers=group.filter(p=>p!==r);
+   r.peers=peers.length;r.mark=[];r.status="Limited";r.score=0;
+   const valid=r.n.filter(Number.isFinite);
+   r.stars=valid.reduce((a,b)=>a+b,0);
+   if(valid.length<20){r.reason="Too few usable sample areas";return;}
+   if(r.stars<25){r.status="Broad loss";r.reason="Fewer than 25 stellar peaks across usable patches. Check signal, focus or obstruction.";r.score=85;return;}
+   if(peers.length<3){r.reason="Need at least four comparable frames";return;}
+   const ratios=[],base=[],scatter=[],bg=[];
+   for(let i=0;i<49;i++){
+      const counts=peers.map(p=>p.n[i]).filter(Number.isFinite);
+      const ref=quant(counts,.60);
+      base.push(ref);const quantileCenter=quant(counts,.5);
+      scatter.push(1.4826*quant(counts.map(c=>Math.abs(c-quantileCenter)),.5));
+      ratios.push(counts.length>=3&&ref>=6&&r.n[i]!==null?r.n[i]/ref:null);
+      const skies=r.sky?peers.map(p=>p.sky[i]).filter(Number.isFinite):[];
+      bg.push(skies.length>=3&&Number.isFinite(r.sky[i])?r.sky[i]-quant(skies,.5):null);
+   }
+   const usable=ratios.filter(Number.isFinite);
+   if(usable.length<12){r.reason="Weak reference star field";return;}
+   const bgCenter=quant(bg.filter(Number.isFinite),.5);
+   const bgDev=1.4826*quant(bg.filter(Number.isFinite).map(v=>Math.abs(v-bgCenter)),.5);
+   const typical=Math.min(1.25,quant(usable,.65));
+   r.ret=Math.round(100*quant(usable,.5));
+   r.relative=ratios.map(x=>x===null||!typical?null:Math.round(100*x/typical));
+   const low=[],skyHits=[],healthy=[];
+   for(let i=0;i<49;i++){
+      if(ratios[i]===null||typical<.25)continue;
+      const exp=base[i]*typical,obs=r.n[i],deficit=exp-obs;
+      const z=deficit/Math.sqrt(exp+1+Math.pow(.35*scatter[i]*typical,2));
+      if(r.relative[i]>=72)healthy.push(i);
+      if(exp>=9&&r.relative[i]<=45&&z>=2.4)low.push(i);
+      if(bg[i]!==null&&Math.abs(bg[i]-bgCenter)>Math.max(3*bgDev,2*r.noise[i])&&r.relative[i]<=60&&z>=2)skyHits.push(i);
+   }
+   const clusters=components(low.concat(skyHits.filter(i=>low.indexOf(i)<0))).filter(c=>c.length>=2);
+   r.mark=[].concat.apply([],clusters);
+   const strongest=(clusters[0]||[]).length;
+   const extra=r.mark.filter(i=>skyHits.indexOf(i)>=0).length;
+   if(strongest>=2&&healthy.length>=8){
+      r.status="Local loss";r.score=55+Math.min(32,4*strongest)+Math.min(10,extra*3);
+      r.reason=r.mark.length+" patches in clusters with low star counts"+(extra?"; "+extra+" also show unusual sky levels":"")+(r.ret<45?"; also low overall":"");
+   }else if(r.ret<45){
+      r.status="Broad loss";r.reason="Median star count below 45% of the comparison level. Check cloud, focus or obstruction.";
+      r.score=90-r.ret;
+   }else{
+      r.status="Unflagged";r.reason="No strong clustered or broad star loss in sampled areas";
+   }
+}
+function scoreGroups(rows){
+   const groups=new Map();
+   for(const r of rows){
+      if(!r.n)continue;
+      if(!groups.has(r.group))groups.set(r.group,[]);
+      groups.get(r.group).push(r);
+   }
+   groups.forEach(g=>g.forEach(r=>judge(r,g)));
+   rows.sort((a,b)=>b.score-a.score||a.path.localeCompare(b.path));
+}
+// Input is read only. No registration, image edits or project changes.
+function coord(v,isRA){
+   if(!v)return null;
+   const a=v.trim().replace(/[hHdDmMsS]/g,":").split(/[:\s]+/);
+   if(a.length===1)return Number.isFinite(+v)?+v:null;
+   const val=(v.charAt(0)==="-"?-1:1)*(Math.abs(+a[0])+(+a[1])/60+(+(a[2]||0))/3600)*(isRA?15:1);
+   return isFinite(val)?val:null;
+}
+const fields=[];
+function field(win,path){
+   const tags=Object.create(null);
+   for(const k of win.keywords||[])tags[String(k.name).toUpperCase().trim()]=String(k.strippedValue||k.value||"").split("'").join("").trim();
+   const type=tags.IMAGETYP||tags.IMAGETYPE||tags.FRAMETYP||tags.FRAME||"";
+   const file=path.split("/").pop();
+   if(/flat|dark|bias|offset|master/i.test(type)||/^(master|flat|dark|bias|offset)/i.test(file))return null;
+   const im=win.mainView.image;
+   if(im.numberOfChannels!==1||tags.BAYERPAT)return "Visual only";
+   if(Math.min(im.width,im.height)<512)throw Error("Image too small for 49 separate patches.");
+   const filter=tags.FILTER||tags.FILTERID||tags.FILTNAME||"";
+   const exp=Number(tags.EXPTIME||tags.EXPOSURE);
+   const target=tags.OBJECT||tags.OBJNAME||"";
+   const ra=coord(tags.OBJCTRA||tags.CRVAL1||tags.RA,true);
+   const dec=coord(tags.OBJCTDEC||tags.CRVAL2||tags.DEC,false);
+   const pos=ra!==null&&dec!==null;
+   const ma=file.match(/_(-?[0-9.]+)deg/i);
+   let angle=Number(tags.CROTA2||tags.ROTANGLE||tags.POSANGLE||(ma?ma[1]:NaN));
+   if(tags.CD1_1&&tags.CD2_1)angle=Math.atan2(+tags.CD2_1,+tags.CD1_1)*180/Math.PI;
+   if(!isFinite(angle)&&tags.PIERSIDE)angle=/west/i.test(tags.PIERSIDE)?180:0;
+   const dir=path.slice(0,path.lastIndexOf("/"));
+   const key=JSON.stringify([filter.toUpperCase(),exp,im.width,im.height,tags.XBINNING,tags.YBINNING,tags.INSTRUME,tags.GAIN,tags.FOCALLEN,target.toUpperCase(),pos,isFinite(angle),!target&&(!pos||!filter||!exp||!isFinite(angle))?dir:""]);
+   const limit=tags.XPIXSZ>0&&tags.FOCALLEN>0?Math.min(.20,Math.max(.008,Math.min(im.width,im.height)*.0000573*tags.XPIXSZ/tags.FOCALLEN*.06)):.09;
+   function diff(x,y){return Math.abs(((x-y+540)%360+360)%360-180);}
+   for(const f of fields){
+      if(f.key!==key)continue;
+      if(pos&&!/[_ -]([0-9]+-[0-9]+|PANEL[_ -]?[0-9]+)$/i.test(target)&&Math.hypot((dec-f.dec),diff(ra,f.ra)*Math.cos(dec*Math.PI/180))>limit)continue;
+      if(isFinite(angle)&&diff(angle,f.angle)>5)continue;
+      return f.label;
+   }
+   const label=(filter||"?")+" "+(exp||"?")+"s · "+(target||"Unnamed")+" · field "+(fields.length+1);
+   fields.push({key:key,ra:ra,dec:dec,angle:angle,label:label});return label;
+}
+let useArray=false;
+function samples(im,x,y,w,h,buf){
+   const rect=new Rect(x,y,x+w,y+h);
+   let ret;
+   if(!useArray){
+      try{ret=im.getSamples(buf,rect,0);}catch(e){useArray=true;}
+   }
+   if(useArray){buf=[];ret=im.getSamples(buf,rect,0);}
+   const d=ret&&typeof ret.length==="number"?ret:buf;
+   if(d.length!==w*h)throw Error("Pixel read size mismatch");
+   return d;
+}
+function detect(data,n,widths,ecc){
+   const a=[],diff=[];
+   for(let i=n+1;i<data.length-n-1;i+=41){
+      const v=data[i];
+      if(!Number.isFinite(v)||v===0)continue;
+      a.push(v);diff.push(Math.abs(v-data[i+1]));
+   }
+   if(a.length<.85*n*n/41)return [null,null,null];
+   const m=quant(a,.5);
+   let sig=quant(diff,.5)/.954;
+   if(!(sig>0))sig=1.4826*quant(a.map(x=>Math.abs(x-m)),.5);
+   if(!(sig>0))return [null,m,0];
+   const cut=m+6*sig,side=m+3*sig;
+   let hits=0;
+   for(let y=4;y<n-4;y++)for(let i=y*n+4;i<(y+1)*n-4;i++){
+      const v=data[i];
+      if(!(v>cut)||v>=.98||data[i-1]>=v||data[i+1]>v||data[i-n]>=v||data[i+n]>v)continue;
+      if(data[i-n-1]>=v||data[i-n+1]>=v||data[i+n-1]>v||data[i+n+1]>v)continue;
+      let c=0;
+      for(let t=-n;t<=n;t+=n)for(let j=-1;j<=1;j++)if(data[i+t+j]>side)c++;
+      if(c>=5&&v-Math.max(data[i-3],data[i+3],data[i-3*n],data[i+3*n])>2*sig){
+         hits++;
+         if(hits<=5&&widths.length<160){
+            const p=referenceStarProfile(data,n,n,{x:i%n,y:y});
+            if(p){widths.push(2.35482*p.radius/Math.sqrt(2));ecc.push(p.eccentricity);}
+         }
+      }
+   }
+   return [hits,m,sig];
+}
+
+function readImageSamples(im,r,ch){
+   const n=(r.x1-r.x0)*(r.y1-r.y0);
+   return samples(im,r.x0,r.y0,r.x1-r.x0,r.y1-r.y0,new Float64Array(n));
+}
+function choose(title){
+   const d=new GetDirectoryDialog;d.caption=title;
+   if(!d.execute())return "";
+   const v=("directoryPath" in d&&d.directoryPath)||("directory" in d&&d.directory);
+   if(!v)throw Error("No directory selected");
+   return String(v).replace(/\\/g,"/").replace(/\/+$/,"");
+}
+const root=choose("Choose a light folder — all subfolders included");if(!root)return;
+const bad=choose("Choose the bad-sub collection folder");if(!bad)return;
+const lower=p=>p.toLowerCase();
+if(lower(root)===lower(bad)||lower(root+"/").startsWith(lower(bad+"/")))throw Error("Choose a separate destination, not the source or its parent.");
+const files=[],rows=[],seen=new Set();
+function walk(dir,depth){
+   if(depth>64||seen.has(lower(dir))||lower(dir)===lower(bad))return;
+   seen.add(lower(dir));
+   const f=new FileFind,dirs=[];
+   if(!f.begin(dir+"/*"))return;
+   try{do{
+      if(f.name==="."||f.name===".."||("isSymbolicLink" in f&&f.isSymbolicLink))continue;
+      const p=dir+"/"+f.name;
+      if(f.isDirectory)dirs.push(p);
+      else if(/[.](fit|fits|fts)$/i.test(f.name))files.push(p);
+   }while(f.next());}finally{f.end();}
+   dirs.forEach(p=>walk(p,depth+1));
+}
+walk(root,0);files.sort();
+if(!files.length)throw Error("No FITS files found.");
+function mkdir(p){if(!File.directoryExists(p))File.createDirectory(p);}
+const logDir=bad+"/logs";mkdir(logDir);
+const stamp=String(Date.now()),report=logDir+"/SubReview-"+stamp+".json";
+function save(){
+   const temp=report+".part",old=report+".previous",f=new File;
+   if(File.exists(temp))throw Error("Unfinished report: "+temp);
+   f.createForWriting(temp);
+   try{f.outText(JSON.stringify({version:1,source:root,destination:bad,filesFound:files.length,
+      grid:"7x7 row major, zero-based; stars = sampled peaks, FWHM = Gaussian moment estimate in pixels",rows:rows}));}finally{f.close();}
+   if(File.exists(report)){
+      if(File.exists(old))File.remove(old);
+      File.move(report,old);
+   }
+   File.move(temp,report);
+}
+function inspect(path){
+   const wins=ImageWindow.open(path);
+   try{
+      if(!wins||wins.length!==1)throw Error("Expected one image");
+      const win=wins[0],im=win.mainView.image,g=field(win,path);
+      if(!g)return {path:path,status:"Calibration",score:-3};
+      if(g==="Visual only")return {path:path,status:g,reason:"Color or Bayer frame",score:-1};
+      const size=Math.min(320,Math.floor(Math.min(im.width,im.height)/7)),buf=new Float64Array(size*size);
+      const r={path:path,group:g,n:[],sky:[],noise:[],patch:size,width:im.width,height:im.height},widths=[],ecc=[];
+      for(let j=0;j<7;j++)for(let i=0;i<7;i++){
+         const x=Math.round(i*(im.width-size)/6),y=Math.round(j*(im.height-size)/6);
+         const d=detect(samples(im,x,y,size,size,buf),size,widths,ecc);
+         r.n.push(d[0]);r.sky.push(d[1]);r.noise.push(d[2]);
+      }
+      r.profiles=widths.length;r.fwhm=quant(widths,.5);r.eccentricity=quant(ecc,.5);
+      return r;
+   }finally{(wins||[]).forEach(w=>{if(w&&!w.isNull)w.forceClose();});}
+}
+function rate(){
+   scoreGroups(rows);
+   for(const r of rows){
+      if(!r.n)continue;
+      // Inspect persistent edge loss even when every peer has the same obstruction.
+      const sides=[0,1,2,3].map(s=>Array.from({length:7},(_,i)=>[7*i,7*i+6,i,42+i][s]));
+      const interior=r.n.filter((v,k)=>k%7>0&&k%7<6&&k>=7&&k<42&&Number.isFinite(v));
+      const center=quant(interior,.5);
+      r.edgeCounts=sides.map(side=>quant(side.map(k=>r.n[k]).filter(Number.isFinite),.5));
+      if(center>=8&&interior.length>=18)sides.forEach((side,i)=>{
+         const weak=side.filter(k=>Number.isFinite(r.n[k])&&r.n[k]<=center*.25);
+         if(weak.length>=5){
+            r.mark=Array.from(new Set(r.mark.concat(weak)));
+            if(r.score<40){r.status="Edge check";r.score=40;r.reason="Low edge counts vs interior; check for persistent obstruction or naturally sparse sky.";}
+         }
+      });
+      const peers=rows.filter(p=>p!==r&&p.group===r.group&&p.profiles>=25).map(p=>p.fwhm);
+      if(r.profiles>=25&&peers.length>=3){
+         const m=quant(peers,.5),sigma=1.4826*quant(peers.map(v=>Math.abs(v-m)),.5);
+         r.peerFwhm=m;
+         if(r.fwhm>Math.max(1.35*m,m+3*sigma)){
+            r.reason="Wide stars vs peers. "+r.reason;r.score=Math.max(r.score,65);
+            if(r.status==="Unflagged"||r.status==="Limited"||r.status==="Edge check")r.status="Focus";
+         }
+      }
+   }
+   rows.sort((a,b)=>b.score-a.score||a.path.localeCompare(b.path));
+}
+function collect(r,move){
+   const rel=r.path.slice(root.length+1).split("/");
+   let dir=bad;
+   for(let i=0;i<rel.length-1;i++){dir+="/"+rel[i];mkdir(dir);}
+   const dst=dir+"/"+rel.pop(),tmp=dst+"."+stamp+".part";
+   if(File.exists(dst)||File.exists(tmp))throw Error("Destination exists. Nothing overwritten: "+dst);
+   if(move){
+      File.move(r.path,dst);
+      if(!File.exists(dst)||File.exists(r.path))throw Error("Check move result: "+dst);
+   }else{
+      const a=new File,b=new File;
+      a.openForReading(r.path);
+      try{
+         const size=a.size;if(!size)throw Error("Empty source");
+         b.createForWriting(tmp);
+         try{
+            for(let left=size;left>0;){
+               const k=Math.min(4194304,left),buf=a.read(DataType_ByteArray,k);
+               if(buf.length!==k)throw Error("Short read");
+               b.write(buf);left-=k;
+            }
+            if(b.size!==size)throw Error("Incomplete copy");
+         }finally{b.close();}
+      }finally{a.close();}
+      if(File.exists(dst))throw Error("Destination now exists");
+      File.move(tmp,dst);
+   }
+   r.destination=dst;r.action=move?"Moved":"Copied";
+}
+const dlg=new Dialog;dlg.windowTitle="AstroHog • Sub Review";
+const status=new Label(dlg),info=new Label(dlg),view=new WebView(dlg);
+view.setMinSize(420,240);info.wordWrapping=true;
+let items=[],index=0,started=false,stop=false,scanning=false,locked=false;
+function notice(e){(new MessageBox(String(e),"Sub Review",StdIcon_Warning,StdButton_Ok)).execute();}
+function btn(label,fn){
+   const b=new PushButton(dlg);b.text=label;
+   b.onClick=function(){if(locked)return;locked=true;try{fn();}catch(e){notice(e);}finally{locked=false;}};
+   return b;
+}
+const mode=new ComboBox(dlg);mode.addItem("Copy bad subs");mode.addItem("Move bad subs");mode.currentItem=1;
+mode.toolTip="Move changes the original paths and can break an existing project. Use Copy for saved plans.";
+const scan=btn("Scan",run),halt=new PushButton(dlg);
+halt.text="Stop and review";halt.enabled=false;halt.onClick=function(){stop=true;};
+const prev=btn("Previous",()=>show(index-1)),next=btn("Next",()=>show(index+1));
+const good=btn("Clean",()=>label("Clean")),tree=btn("Tree",()=>label("Tree")),blur=btn("Blur",()=>label("Blur")),other=btn("Other bad",()=>label("Other"));
+const done=btn("Close",()=>dlg.done(StdDialogCode_Ok));
+const alerts=new CheckBox(dlg);alerts.text="Show alert areas";alerts.checked=true;
+alerts.onCheck=function(){if(items.length&&!locked)show(index);};
+const buttons=[prev,next,good,tree,blur,other];buttons.forEach(b=>b.enabled=false);
+const top=new HorizontalSizer,nav=new HorizontalSizer;top.spacing=6;nav.spacing=5;
+[mode,scan,halt,alerts].forEach(b=>top.add(b));top.addStretch();top.add(done);
+buttons.forEach(b=>nav.add(b));nav.addStretch();
+dlg.sizer=new VerticalSizer;dlg.sizer.margin=8;dlg.sizer.spacing=6;
+dlg.sizer.add(top);dlg.sizer.add(status);dlg.sizer.add(view,100);dlg.sizer.add(info);dlg.sizer.add(nav);
+status.text=files.length+" FITS files • only flagged frames will appear";
+info.text="Move is selected by default. Choose Copy to preserve original paths. Tree, Blur and Other bad immediately collect the visible frame and advance. Clean only labels it.";
+info.toolTip=bad;
+function run(){
+   if(started)return;
+   if(mode.currentItem===1&&(new MessageBox("Move marked originals to "+bad+"? Saved plans may lose these paths. This applies to all bad labels this session.","Sub Review",StdIcon_Question,StdButton_No,StdButton_Yes)).execute()!==StdButton_Yes)return;
+   save();started=true;scanning=true;mode.enabled=scan.enabled=done.enabled=false;halt.enabled=true;
+   try{
+      for(let i=0;i<files.length;i++){
+         status.text="Scanning "+(i+1)+" / "+files.length;processEvents();if(stop)break;
+         try{rows.push(inspect(files[i]));}catch(e){rows.push({path:files[i],status:"Error",reason:String(e),score:-2});}
+         if(i%25===24)save();
+      }
+      rate();save();console.noteln("Sub Review report: "+report);
+      items=rows.filter(r=>["Local loss","Broad loss","Focus","Edge check"].includes(r.status));
+      const unsupported=rows.filter(r=>["Visual only","Error","Limited"].includes(r.status)).length;
+      console.noteln("Sub Review: "+items.length+" flagged; "+unsupported+" limited, unsupported or unreadable.");
+      if(items.length)show(0);else{
+         status.text="No flagged subs in "+rows.length+" scanned files.";
+         info.text=unsupported+" limited, unsupported or unreadable. See report in the destination logs folder.";
+      }
+   }finally{scanning=false;done.enabled=true;halt.enabled=false;}
+}
+function label(value){
+   const r=items[index];if(!r||r.action||!r.previewOK)return;
+   if(value!=="Clean")collect(r,mode.currentItem===1);
+   r.label=value;save();
+   if(index+1<items.length)show(index+1);else{show(index);notice("End of list. Report: "+report);}
+}
+function show(i){
+   if(i<0||i>=items.length)return;
+   index=i;const r=items[i],path=r.destination||r.path;
+   r.previewOK=false;buttons.forEach(b=>b.enabled=false);prev.enabled=i>0;next.enabled=i+1<items.length;
+   status.text=(i+1)+" / "+items.length+" flagged • "+r.status+" • "+(r.label||"Unreviewed")+" • "+path.split("/").pop();
+   status.toolTip=path;
+   info.text=(r.n?r.stars+" sampled peaks • FWHM "+(r.fwhm?r.fwhm.toFixed(2)+" px":"n/a")+" ("+r.profiles+" profiles) • ":"")+r.reason;
+   const f=blinkLoad({resolved:path});
+   try{
+      if(f.error)throw Error(f.error);
+      const v=blinkRender(f,Math.max(400,Math.min(1600,view.width-8)),Math.max(240,Math.min(1100,view.height-8)));
+      const marks=alerts.checked?(r.mark||[]).map(k=>{
+         const x=(k%7)*(r.width-r.patch)/6,y=Math.floor(k/7)*(r.height-r.patch)/6;
+         return '<rect x="'+x+'" y="'+y+'" width="'+r.patch+'" height="'+r.patch+'" fill="none" stroke="orange" stroke-width="2" vector-effect="non-scaling-stroke"/>';
+      }).join(""):"";
+      const overlay=marks?'<svg viewBox="0 0 '+r.width+' '+r.height+'" style="position:absolute;inset:0;width:100%;height:100%">'+marks+'</svg>':"";
+      view.setHTML('<!doctype html><body style="background:#111;margin:0;display:grid;place-items:center;height:100vh"><div style="position:relative;width:min(100vw,'+(100*v.w/v.h)+'vh);aspect-ratio:'+v.w+'/'+v.h+'"><img style="display:block;width:100%;height:100%" src="'+v.url+'">'+overlay+'</div></body>');
+      r.previewOK=true;[tree,blur,other,good].forEach(b=>b.enabled=!r.action);
+   }catch(e){view.setHTML("");info.text=String(e);}
+   finally{if(f.win&&!f.win.isNull)f.win.forceClose();}
+}
+dlg.onClose=function(){if(scanning){stop=true;return false;}return true;};
+dlg.adjustToContents();dlg.resize(870,620);dlg.execute();
+
+}
    function scanPlanTrees(ui,folder){
 const head="<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"+
 "<title>Tree Scan | AstroHog</title>\n"+
