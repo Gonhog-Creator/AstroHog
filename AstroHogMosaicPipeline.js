@@ -1,7 +1,7 @@
 // ----------------------------------------------------------------------------
 // AstroHog Mosaic Pipeline
 // Copyright (c) 2026 Jose Maria Barbeito
-// Version 0.9.16
+// Version 0.9.17
 // ----------------------------------------------------------------------------
 
 #engine v8
@@ -24,7 +24,7 @@
 // End installed PixInsight library references.
 
 #feature-id    AstroHog > Mosaic Pipeline
-#feature-info  AstroHog 0.9.16 Public Beta 17 — mono and Bayer mosaic pipeline.
+#feature-info  AstroHog 0.9.17 Public Beta 18 — mono and Bayer mosaic pipeline.
 
 #include <pjsr/ButtonCodes.jsh>
 #include <pjsr/FrameStyle.jsh>
@@ -41,8 +41,8 @@
    "use strict";
 
    const SCRIPT_NAME = "AstroHog Mosaic Pipeline";
-   const SCRIPT_VERSION = "0.9.16";
-   const SCRIPT_RELEASE = "Public Beta 17";
+   const SCRIPT_VERSION = "0.9.17";
+   const SCRIPT_RELEASE = "Public Beta 18";
    // Increment only when an output-affecting processing change requires all
    // deterministic products to be rebuilt. Compatibility-only script fixes
    // can then resume an existing revision safely.
@@ -993,10 +993,10 @@
       }
    }
 
-   // Public Beta 17 operational support. Existing integration and projection recipes retained.
+   // Public Beta 18 operational support. Existing integration and projection recipes retained.
    let betaRun=null,betaCancelRequested=false,betaCheckpointBusy=false,betaLastCheckpointAt=0;
    let betaLastConsoleText='',betaWarnedLogWrite=false;
-   const BETA_BUILD_FINGERPRINT='5b25dde5a52ecaf951da0b1462e9f843de14cf5bd2afc2ddc88b7ab9468fa3fb';
+   const BETA_BUILD_FINGERPRINT='e5fbe2d7a9a736bfbb76a3a489b99dba0ffb648970b160f0462a528fff3e2868';
 
    function betaValue(fn) {try {const v=fn();return v===undefined||v===null||typeof v==='function'?'unavailable':v;}catch(e){return 'unavailable: '+String(e);}}
    function betaError(error) {return {message:String(error),name:betaValue(function(){return error.name;}),stack:betaValue(function(){return error.stack;}),line:betaValue(function(){return error.lineNumber;})};}
@@ -9782,12 +9782,40 @@
 
    function verifyCroppedAstrometry(sourceMetadata,window,rect) {
       const metadata=restoreNativeAstrometry(window),image=window.mainView.image;
-      [[0,0],[image.width-1,image.height-1],[image.width/2,image.height/2]].forEach(function(p){
-         const expected=sourceMetadata.Convert_I_RD(cropSourcePoint(rect,p[0],p[1]));
+      const w=image.width,h=image.height;
+      const points=[[0,0],[w,0],[0,h],[w,h],[w/2,h/2]];
+      function distance(a,b){
+         if(!a||!b||![a.x,a.y,b.x,b.y].every(Number.isFinite))return Infinity;
+         return skySeparationArcsec(a,b);
+      }
+      const errors=points.map(function(p){
          const actual=metadata.Convert_I_RD(new Point(p[0],p[1]));
-         if(!expected||!actual||![expected.x,expected.y,actual.x,actual.y].every(function(v){return isFinite(v);})||skySeparationArcsec(expected,actual)>0.05)
-            throw new Error("Cropped astrometry mismatch at "+JSON.stringify(p)+" expected RA/Dec "+(expected?[expected.x,expected.y]:"unavailable")+" actual "+(actual?[actual.x,actual.y]:"unavailable")+"; output was not certified.");
+         const expected=sourceMetadata.Convert_I_RD(cropSourcePoint(rect,p[0],p[1]));
+         const mirrored=sourceMetadata.Convert_I_RD(cropSourcePoint(rect,p[0],h-p[1]));
+         return [distance(expected,actual),distance(mirrored,actual)];
       });
+      if(errors.every(e=>e[0]<=0.05))return;
+      const failure=Error("Cropped astrometry mismatch: [direct, reflected] arcsec at four corners and center: "+JSON.stringify(errors)+"; output was not certified.");
+      failure.cropGeometryMismatch=true;
+      failure.nativeRowReflection=errors.every(e=>e[1]<=0.05);
+      throw failure;
+   }
+
+   // A fresh keyword-only view can import FITS rows in the opposite order
+   // before the on-disk FITS verifier ever gets a chance to run.
+   function verifyAxisCrop(source,window,rect){
+      try{verifyCroppedAstrometry(source,window,rect);return;}
+      catch(error){
+         if(!error.cropGeometryMismatch||rect.mode==="ROTATED")throw error;
+         console.warningln((error.nativeRowReflection?"Confirmed FITS row reflection before save: ":"Keyword WCS mismatch before save: ")+error+" Retrying from native canvas geometry; pixels unchanged.");
+      }
+      const target=rotatedCropMetadata(source,{mode:"ROTATED",angleRadians:0,
+         sourceOriginX:rect.x0,sourceOriginY:rect.y0,width:rect.width,height:rect.height});
+      window.mainView.beginProcess(UndoFlag_NoSwapFile);
+      try{target.SaveProperties(window);}finally{window.mainView.endProcess();}
+      window.regenerateAstrometricSolution();
+      verifyCroppedAstrometry(source,window,rect);
+      console.noteln("Native crop WCS recovered and verified at all five points.");
    }
 
    // Compose the solved source FITS transform with the crop. Image coordinates
@@ -9911,7 +9939,7 @@
          probe=new ImageWindow(width,height,1,32,true,false,uniqueViewId("AH_WCS_PREFLIGHT"));
          probe.mainView.beginProcess(UndoFlag_NoSwapFile);
          try{probe.keywords=croppedWCSKeywords(keys,canvas.specification.height,rect);}finally{probe.mainView.endProcess();}
-         verifyCroppedAstrometry(canvas.metadata,probe,rect);
+         verifyAxisCrop(canvas.metadata,probe,rect);
          writeSolvedFITS(probe,temporary);
          console.noteln("<end><cbr>FITS WCS PREFLIGHT PASSED: native coordinates and FITS save/reopen verified.");
       }finally{
@@ -9956,7 +9984,7 @@
             }
             crop.keywords=croppedWCSKeywords(keywords,image.height,rect);
          }finally{crop.mainView.endProcess();}
-         verifyCroppedAstrometry(metadata,crop,rect);
+         verifyAxisCrop(metadata,crop,rect);
          source.forceClose();
          if(options.gradientMono)applyFinalGradientCorrection(crop,options,filter,progress);
          writeSolvedFITS(crop,output);
@@ -10824,7 +10852,7 @@
       photometryDiagnosticExports=0;
       validateSavedProject(manifest);
       options = options || {};
-      const discardProjected = false; // Public Beta 17 cleanup is deferred until all final outputs pass verification.
+      const discardProjected = false; // Public Beta 18 cleanup is deferred until all final outputs pass verification.
       const generatePreviews = options.generatePreviews === true;
       const generateDiagnosticMaps = options.generateDiagnosticMaps === true;
       const panels = mosaicPanelList(manifest, projectDirectory);

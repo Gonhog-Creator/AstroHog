@@ -2,8 +2,8 @@
 <xri version="1.0">
   <description><p>AstroHog Mosaic Pipeline public beta</p></description>
   <platform os="all" arch="noarch" version="1.9.4:1.9.99">
-    <package fileName="AstroHog-0.9.16-install.zip" sha1="a2a5a876a892dd09177ec0b1aab95d5aeeaa4e2c" type="script" releaseDate="20261227160000">
-      <description><p>AstroHog 0.9.16 Public Beta 17. Advanced diagnostics: review flagged FITS exposures. Move is the default for manually marked bad frames; choose Copy to preserve paths.</p></description>
+    <package fileName="AstroHog-0.9.17-install.zip" sha1="2f2c7018034e819fef2c6991c3abd244afb1449c" type="script" releaseDate="20261227163000">
+      <description><p>AstroHog 0.9.17 Public Beta 18. Retry FITS coordinate mismatches using the solved mosaic canvas. Verify all four corners and the center before continuing. Resume with your existing plan.</p></description>
     </package>
   </platform>
 </xri>
