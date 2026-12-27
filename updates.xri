@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xri version="1.0">
+  <description><p>AstroHog Mosaic Pipeline public beta</p></description>
+  <platform os="all" arch="noarch" version="1.9.4:1.9.99">
+    <package fileName="AstroHog-0.9.14-install.zip" sha1="bf87dcedc7001bd42499b9b5b22b55d1c1acccf6" type="script" releaseDate="20261227150000">
+      <description><p>AstroHog 0.9.14 Public Beta 15. Full-frame Blink review and optional completion with unsolved panels omitted for this run. Script &gt; AstroHog &gt; Mosaic Pipeline.</p></description>
+    </package>
+  </platform>
+</xri>
